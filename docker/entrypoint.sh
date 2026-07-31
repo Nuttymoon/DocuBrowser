@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 # DocuBrowse container entrypoint.
+#
+# Only two special commands: serve (default) and shell. All CLI work goes
+# through the /usr/local/bin/docubrowser shim so `docker compose run` and
+# `docker compose exec` use the same command shape:
+#   docker compose exec docubrowse docubrowser rescan
+#   docker compose run --rm docubrowse docubrowser rescan
+#
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 
@@ -32,13 +39,11 @@ PY
     echo "    Ollama: ${OLLAMA_HOST}"
     exec python3 /app/doc_search.py "$DOCUBROWSE_DB" "$DOCUBROWSE_PORT"
     ;;
-  scan|rescan|embed|status|purge)
-    exec python3 /app/docubrowser.py "$cmd" "$@"
-    ;;
   shell)
     exec bash "$@"
     ;;
   *)
+    # Pass through to PATH (typically the docubrowser shim) or any other binary.
     exec "$cmd" "$@"
     ;;
 esac
