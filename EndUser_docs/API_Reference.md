@@ -30,9 +30,8 @@
    - 4.13 [POST /api/config](#413-post-apiconfig)
    - 4.14 [POST /api/ignore-dirs](#414-post-apiignore-dirs)
    - 4.15 [POST /api/scan-dirs](#415-post-apiscan-dirs)
-   - 4.16 [GET /api/download](#416-get-apidownload)
-   - 4.17 [POST /api/add-tags](#417-post-apiadd-tags)
-   - 4.18 [POST /api/remove-tag](#418-post-apiremove-tag)
+   - 4.16 [POST /api/add-tags](#416-post-apiadd-tags)
+   - 4.17 [POST /api/remove-tag](#417-post-apiremove-tag)
 5. [Search Modes](#5-search-modes)
 6. [Enterprise Tier](#6-enterprise-tier)
 7. [Rate Limits and Performance Notes](#7-rate-limits-and-performance-notes)
@@ -41,7 +40,7 @@
 
 ## 1. Overview
 
-DocuBrowse exposes a local HTTP API on port **8643** (default). All endpoints return JSON. By default the server binds to `127.0.0.1` only; it is not reachable from other machines unless the server is started with `--allow-remote`.
+DocuBrowse exposes a local HTTP API on port **8643** (default). All endpoints return JSON. The FOSS server is **localhost-only** (loopback clients and Host headers); it is not reachable from other machines. Remote deployment is an Enterprise concern (reverse proxy + SSO).
 
 **Base URL (default):** `http://127.0.0.1:8643`
 
@@ -98,7 +97,6 @@ Before checking the token, the server also inspects the `Origin` and `Referer` h
 | **POST /api/config** | **Yes** |
 | **POST /api/ignore-dirs** | **Yes** |
 | **POST /api/scan-dirs** | **Yes** |
-| **GET /api/download** | **Yes** |
 | **POST /api/add-tags** | **Yes** |
 | **POST /api/remove-tag** | **Yes** |
 
@@ -106,31 +104,14 @@ Before checking the token, the server also inspects the `Origin` and `Referer` h
 
 Every request (GET and POST) is validated against an allowlist of permitted `Host` header values before any processing occurs. This prevents DNS rebinding attacks, where a malicious domain is made to resolve to `127.0.0.1` so that a browser can make cross-origin requests to the server.
 
-**Default (local-only) mode:** Only `localhost`, `127.0.0.1`, and `::1` are accepted. If a port is included in the `Host` header, it must match the port the server is listening on. Requests with any other `Host` value receive `403 Forbidden`.
-
-**Remote (--allow-remote) mode:** The server additionally accepts the machine's own hostname and FQDN (resolved at startup), and any IP-literal `Host` header. This still blocks DNS rebinding because rebinding depends on an attacker-controlled *domain name* resolving to the server — a raw IP or the server's own known hostname is safe.
+Only `localhost`, `127.0.0.1`, and `::1` are accepted. If a port is included in the `Host` header, it must match the port the server is listening on. Requests with any other `Host` value receive `403 Forbidden`.
 
 HTTP/1.0 clients that omit the `Host` header entirely are accepted, because only a client on the local loopback interface can reach a loopback-bound socket.
 
 ### 2.3 localhost-only Restriction on /api/open
 
-`POST /api/open` checks that the TCP connection originated from `127.0.0.1` or `::1`, even when the server is running with `--allow-remote`. This prevents remote clients from triggering arbitrary file opens on the server's desktop.
+`POST /api/open` opens a file with the local desktop default app. It is only meaningful on a machine with a GUI session; remote/LAN clients are not part of the FOSS security model.
 
-### 2.4 CORS (Cross-Origin Resource Sharing)
-
-When the server is started with `--allow-remote`, all API responses include CORS headers to support the DocuBrowse companion app (which runs as a Tauri WebView with origin `tauri://localhost`):
-
-```
-Access-Control-Allow-Origin: *
-Access-Control-Allow-Headers: X-CSRF-Token, Content-Type
-Access-Control-Allow-Methods: GET, POST, OPTIONS
-```
-
-The server also responds to `OPTIONS` preflight requests with a `204 No Content` and the same CORS headers.
-
-In local-only mode (default, no `--allow-remote`), CORS headers are **not** sent. This is intentional — localhost-bound servers have no cross-origin clients.
-
-**Security note:** CORS headers do not weaken the existing security model. CSRF tokens still protect all mutating endpoints, and the document index check still gates file access on `/api/download` and `/api/open`.
 
 ---
 
@@ -671,7 +652,7 @@ curl -H "X-CSRF-Token: <token>" \
 ### 4.11 POST /api/open
 
 **CSRF required:** Yes
-**localhost-only:** Yes (connection must originate from 127.0.0.1 or ::1 even with --allow-remote)
+**localhost-only:** Yes (FOSS server only accepts loopback clients)
 
 Opens a file using the desktop's default application. The path must be present in the document index — arbitrary filesystem paths are not accepted. The server tries an ordered chain of openers: `gio open` (GNOME/Flatpak), `kde-open5` (KDE Plasma 5), `kde-open` (KDE Plasma 4), `xdg-open` (generic XDG fallback). Only tools found on `PATH` are tried.
 
@@ -788,7 +769,7 @@ curl -X POST \
 
 **CSRF required:** Yes
 
-Writes a new `docubrowse.config` file next to `doc_search.py`. `workDir` is required. `docPath` and `port` are optional. The existing `allow_remote` value is preserved from the current config file (it is not settable through this endpoint to prevent accidental remote exposure).
+Writes a new `docubrowse.config` file next to `doc_search.py`. `workDir` is required. `docPath` and `port` are optional.
 
 **Request body (JSON):**
 
@@ -942,55 +923,8 @@ curl -X POST \
 
 ---
 
-### 4.16 GET /api/download
 
-**CSRF required:** Yes
-**localhost-only:** No (usable from remote clients with `--allow-remote`)
-
-Stream a file's bytes to the client for local saving and opening. This is the remote-client counterpart to `/api/open`: instead of opening the file on the server's desktop, it sends the raw bytes so the client application can save to a temp file and open with the client OS's default app.
-
-The path must be present in the document index — arbitrary filesystem paths are rejected, same as `/api/open`.
-
-**Query parameters:**
-
-| Parameter | Type | Required | Description |
-|---|---|---|---|
-| path | string | Yes | Absolute path of the document (must be in the index). |
-
-**Success response:**
-
-HTTP 200 with binary body. Headers:
-
-| Header | Value |
-|---|---|
-| Content-Type | Detected MIME type, or `application/octet-stream` |
-| Content-Disposition | `attachment; filename="<basename>"` |
-| Content-Length | File size in bytes |
-| Cache-Control | `no-store` |
-
-The body is streamed in 64 KB chunks — no full-file buffering.
-
-**Error responses (JSON):**
-
-| Condition | HTTP | Response |
-|---|---|---|
-| Missing path parameter | 200 | `{"ok": false, "error": "Missing path parameter"}` |
-| Path not in index | 200 | `{"ok": false, "error": "Path not in document index"}` |
-| File missing from disk | 404 | `{"ok": false, "error": "missing", "message": "..."}` |
-| Mount unavailable | 404 | `{"ok": false, "error": "unmounted", "message": "..."}` |
-| Invalid CSRF token | 403 | `Forbidden: missing or invalid CSRF token` |
-
-**Example request:**
-
-```bash
-curl -H "X-CSRF-Token: <token>" \
-  "https://192.168.1.50:8643/api/download?path=/home/james/docs/linux_perf_guide.pdf" \
-  -o linux_perf_guide.pdf
-```
-
----
-
-### 4.17 POST /api/add-tags
+### 4.16 POST /api/add-tags
 
 **CSRF required:** Yes
 
@@ -1032,7 +966,7 @@ curl -X POST -H "X-CSRF-Token: <token>" \
 
 ---
 
-### 4.18 POST /api/remove-tag
+### 4.17 POST /api/remove-tag
 
 **CSRF required:** Yes
 
@@ -1150,7 +1084,6 @@ When `enterprise_mode` is `True`, the `GET /api/status` response includes additi
 
 | Field | Type | Description |
 |---|---|---|
-| config.allow_remote | boolean | Whether the server is accepting remote connections. |
 | config.port | integer | The port the server is listening on. |
 
 **Example enterprise status response:**
@@ -1180,7 +1113,6 @@ When `enterprise_mode` is `True`, the `GET /api/status` response includes additi
     }
   },
   "config": {
-    "allow_remote": false,
     "port": 8643
   }
 }
