@@ -602,7 +602,6 @@ doc_dir      = /mnt/data/Documents
 db_path      = /home/user/DocuBrowse/du-docs.db
 port         = 8643
 work_dir     = /home/user/DocuBrowse
-allow_remote = false
 ```
 
 **Keys:**
@@ -613,7 +612,6 @@ allow_remote = false
 | `db_path` | `<script dir>/du-docs.db` | Path to the SQLite database |
 | `port` | `8643` | HTTP server port |
 | `work_dir` | `<script dir>` | Working directory (where blacklist files are stored) |
-| `allow_remote` | `false` | `true` binds to all interfaces for LAN access; `false` binds `127.0.0.1` only |
 
 `doc_dir` is the primary scan directory. Additional scan directories are managed via the Settings page or `scan_dirs.txt` and are unified with `doc_dir` automatically on every `scan`/`rescan`.
 
@@ -963,43 +961,22 @@ Do not remove entries from `pii_blacklist.txt`. If a file was purged in error, y
 
 ---
 
-## 11. Remote LAN Access
+## 11. Network Access (localhost-only)
 
-By default, DocuBrowse binds to `127.0.0.1` (localhost only) and is not reachable from other machines. Remote access is strictly opt-in.
+FOSS DocuBrowse is intentionally **localhost-only**. The server rejects
+non-loopback TCP clients and only accepts loopback `Host` headers. There is
+**no authentication** — security assumes only the local user can reach the
+process.
 
-**Warning:** DocuBrowse has no authentication. Enabling remote access exposes read and delete operations to anyone on the network. Only enable on trusted private networks.
+The former `allow_remote` config key and `--allow-remote` flag were removed
+from FOSS (remote/LAN deployment lives in the Enterprise tier behind a
+customer reverse proxy with TLS and SSO). Stale docs or installers that still
+mention those options are incorrect for this codebase.
 
-### Enabling Remote Access
-
-Edit `docubrowse.config`:
-
-```ini
-allow_remote = true
-```
-
-Open the firewall manually:
-
-```bash
-sudo firewall-cmd --permanent --add-port=8643/tcp && sudo firewall-cmd --reload  # firewalld
-# or
-sudo ufw allow 8643/tcp                                                           # ufw
-```
-
-Then restart:
-
-```bash
-docubrowser restart
-```
-
-To disable remote access, set `allow_remote = false`, close the firewall port, and restart.
-
-### Security Protections That Remain Active
-
-Even with remote access enabled, these protections are still enforced:
-
-- **Host-header allow-list** — blocks DNS-rebinding attacks; permits the server's own hostnames and IP
-- **CSRF token on mutations** — `/api/delete`, `/api/open`, and POST config/directory routes require a per-process CSRF token from the served HTML and a same-origin `Origin`/`Referer` header
-- **No wildcard CORS** — cross-origin reads are blocked
+**Do not** publish port 8643 to a LAN or the internet. If you need shared
+access, run DocuBrowse behind an authenticated reverse proxy that talks to
+it on loopback (or a private trusted network), and keep mutating admin
+endpoints off the public surface.
 
 ---
 
