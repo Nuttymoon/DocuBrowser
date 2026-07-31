@@ -991,6 +991,15 @@ class DocSearchHandler(BaseHTTPRequestHandler):
         it further would fragment the control flow across many tiny helpers
         without improving readability.
         """
+        if os.environ.get("DOCUBROWSE_HEADLESS", "").strip().lower() in (
+            "1", "true", "yes", "on",
+        ):
+            self.error_response(
+                501,
+                "Open is unavailable in headless mode (DOCUBROWSE_HEADLESS)",
+            )
+            return
+
         path = query.get('path', [''])[0].strip()
         if not path:
             self.json_response({"ok": False, "error": "Missing path parameter"})

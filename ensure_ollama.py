@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 from urllib.error import URLError
+from urllib.parse import urlparse
 from urllib.request import urlopen
 
 if sys.platform == "win32":
@@ -40,6 +41,7 @@ REQUIRED_MODELS = [
     ('dolphin3:latest', '~4.9 GB', 'document synopsis generation (operational AI)'),
 ]
 
+
 def _ollama_api() -> str:
     """Resolve the Ollama base URL from the environment.
 
@@ -53,6 +55,22 @@ def _ollama_api() -> str:
         or 'http://localhost:11434'
     )
     return host.rstrip('/')
+
+
+def _truthy_env(name: str) -> bool:
+    """Return True if env var *name* is a common truthy string."""
+    return os.environ.get(name, '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _headless() -> bool:
+    """True when DOCUBROWSE_HEADLESS is set — no interactive installs/prompts."""
+    return _truthy_env('DOCUBROWSE_HEADLESS')
+
+
+def _is_local_ollama() -> bool:
+    """True if OLLAMA_API points at the local machine's Ollama daemon."""
+    host = (urlparse(OLLAMA_API).hostname or '').lower()
+    return host in ('localhost', '127.0.0.1', '::1')
 
 
 OLLAMA_API = _ollama_api()
@@ -219,10 +237,18 @@ def pull_model(model: str, size: str, purpose: str):
     print()
     print(f'  The {model} model is not installed ({size} download).')
     print(f'  It is required for: {purpose}.')
+    if _headless():
+        err(f'{model} missing at {OLLAMA_API}. Pull it on the Ollama host:')
+        print(f'    ollama pull {model}', file=sys.stderr)
+        sys.exit(1)
     if not ask(f'Pull {model} now?'):
         print()
         err(f'{model} not pulled. To pull manually:')
         print(f'    ollama pull {model}', file=sys.stderr)
+        sys.exit(1)
+    if not ollama_installed():
+        err(f'Cannot pull {model}: ollama binary not on PATH.')
+        print(f'    Pull on the Ollama host: ollama pull {model}', file=sys.stderr)
         sys.exit(1)
     print()
     ret = subprocess.run(['ollama', 'pull', model], check=False)
@@ -238,13 +264,32 @@ def main():
     """Verify Ollama binary, service, and required models — install / start / pull as needed."""
     print('Checking Ollama prerequisites...')
     info(f'API: {OLLAMA_API}')
+    if _headless():
+        info('Headless mode (DOCUBROWSE_HEADLESS) — no interactive installs')
+
+    local = _is_local_ollama()
 
     if not ollama_installed():
-        install_ollama()
+        if _headless() or not local:
+            # Remote/container Ollama: binary on this host is optional.
+            if ollama_reachable():
+                ok('Ollama API reachable (local binary not required).')
+            else:
+                err(f'Ollama not reachable at {OLLAMA_API}.')
+                if not local:
+                    err('Start the remote Ollama service or fix OLLAMA_HOST.')
+                else:
+                    err('Install Ollama on the host, or unset DOCUBROWSE_HEADLESS for interactive setup.')
+                sys.exit(1)
+        else:
+            install_ollama()
     else:
         ok('ollama binary found.')
 
     if not ollama_reachable():
+        if _headless() or not local:
+            err(f'Ollama service not reachable at {OLLAMA_API}.')
+            sys.exit(1)
         start_ollama()
     else:
         ok('Ollama service reachable.')

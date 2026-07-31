@@ -361,8 +361,9 @@ work_dir     = /home/user/DocuBrowse
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `OLLAMA_HOST` | `http://localhost:11434` | Base URL for the Ollama HTTP API (embeddings + synopsis). Also accepted as `DOCUBROWSE_OLLAMA_HOST`. |
+| `DOCUBROWSE_HEADLESS` | unset | When `1`/`true`/`yes`/`on`: skip interactive Ollama install/start prompts, and disable desktop `open` (`/api/open` and `docubrowser open`). |
 
-Used by `doc_search.py`, `embed_docs.py`, and `ensure_ollama.py`. Set this when Ollama runs on another host or container (for example `http://ollama:11434` in Docker Compose).
+Used by `doc_search.py`, `embed_docs.py`, and `ensure_ollama.py`. Set `OLLAMA_HOST` when Ollama runs on another host or container (for example `http://ollama:11434` in Docker Compose). Set `DOCUBROWSE_HEADLESS=1` in containers so startup never blocks on a TTY prompt.
 
 ---
 

@@ -820,6 +820,12 @@ def cmd_embed(config: dict, args):
 
 
 def cmd_open(config: dict, args):
+    if os.environ.get("DOCUBROWSE_HEADLESS", "").strip().lower() in (
+        "1", "true", "yes", "on",
+    ):
+        print("ERROR: 'open' is unavailable when DOCUBROWSE_HEADLESS is set.")
+        sys.exit(1)
+
     port = args.port or config["port"]
     url  = server_url(port)
 
