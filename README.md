@@ -358,12 +358,21 @@ work_dir     = /home/user/DocuBrowse
 
 ### Environment Variables
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `OLLAMA_HOST` | `http://localhost:11434` | Base URL for the Ollama HTTP API (embeddings + synopsis). Also accepted as `DOCUBROWSE_OLLAMA_HOST`. |
-| `DOCUBROWSE_HEADLESS` | unset | When `1`/`true`/`yes`/`on`: skip interactive Ollama install/start prompts, and disable desktop `open` (`/api/open` and `docubrowser open`). |
+Environment variables override matching config-file keys where applicable
+(useful for containers). CLI flags still win when provided.
 
-Used by `doc_search.py`, `embed_docs.py`, and `ensure_ollama.py`. Set `OLLAMA_HOST` when Ollama runs on another host or container (for example `http://ollama:11434` in Docker Compose). Set `DOCUBROWSE_HEADLESS=1` in containers so startup never blocks on a TTY prompt.
+| Variable | Default / overrides | Description |
+|----------|---------------------|-------------|
+| `OLLAMA_HOST` | `http://localhost:11434` | Base URL for the Ollama HTTP API. Also accepted as `DOCUBROWSE_OLLAMA_HOST`. |
+| `DOCUBROWSE_HEADLESS` | unset | When `1`/`true`/`yes`/`on`: skip interactive Ollama install/start prompts; disable desktop `open`. |
+| `DOCUBROWSE_DOC_DIR` | overrides `doc_dir` | Primary document directory to index |
+| `DOCUBROWSE_DB` / `DOCUBROWSE_DB_PATH` | overrides `db_path` | Path to `du-docs.db` |
+| `DOCUBROWSE_PORT` | overrides `port` | HTTP server port |
+| `DOCUBROWSE_WORK_DIR` | overrides `work_dir` | Working directory for runtime data |
+
+`doc_search.py` also accepts `DOCUBROWSE_DB` / `DOCUBROWSE_PORT` when argv is
+omitted, so a container entrypoint can start the server with env alone.
+Set `OLLAMA_HOST=http://ollama:11434` and `DOCUBROWSE_HEADLESS=1` in Docker Compose.
 
 ---
 
