@@ -40,7 +40,8 @@ RUN mkdir -p /data/db /data/docs \
     && chown -R docubrowse:docubrowse /app /data
 
 COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod 755 /entrypoint.sh
+COPY docker/docubrowser /usr/local/bin/docubrowser
+RUN chmod 755 /entrypoint.sh /usr/local/bin/docubrowser
 
 USER docubrowse
 EXPOSE 8643

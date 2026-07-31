@@ -384,6 +384,7 @@ An example container layout ships in the repo:
 |------|------|
 | `Dockerfile` | DocuBrowse image (headless; Calibre included) |
 | `docker/entrypoint.sh` | Starts `doc_search.py` or runs CLI commands |
+| `docker/docubrowser` | `docubrowser` CLI shim on `PATH` for `docker compose exec` |
 | `docker-compose.example.yml` | DocuBrowse + Ollama (internal network) |
 | `.dockerignore` | Keeps build context lean |
 
@@ -391,8 +392,12 @@ An example container layout ships in the repo:
 cp docker-compose.example.yml docker-compose.yml
 mkdir -p docs data
 docker compose up -d --build
-docker compose exec docubrowse python3 /app/docubrowser.py rescan
+docker compose exec docubrowse docubrowser rescan
 ```
+
+`docker compose exec` bypasses the entrypoint, so CLI commands go through the
+`docubrowser` shim. With `docker compose run` the entrypoint subcommands
+(`serve`, `rescan`, `embed`, ...) work directly.
 
 Do **not** publish DocuBrowse's port publicly. Keep `DOCUBROWSE_TRUSTED_CIDRS`
 limited to your private Compose network and put authentication in a BFF /
