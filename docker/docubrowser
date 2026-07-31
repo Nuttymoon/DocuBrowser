@@ -1,0 +1,6 @@
+#!/bin/sh
+# CLI shim so `docker compose exec docubrowse docubrowser <command>` works.
+# `docker compose exec` bypasses the image entrypoint, so the subcommands it
+# understands are not on PATH by themselves.
+# SPDX-License-Identifier: GPL-3.0-or-later
+exec python3 /app/docubrowser.py "$@"
