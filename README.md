@@ -376,6 +376,28 @@ Environment variables override matching config-file keys where applicable
 omitted. There is still no user login — put auth in your reverse proxy / BFF
 and never publish DocuBrowse's port.
 
+### Docker (example)
+
+An example container layout ships in the repo:
+
+| File | Role |
+|------|------|
+| `Dockerfile` | DocuBrowse image (headless; Calibre included) |
+| `docker/entrypoint.sh` | Starts `doc_search.py` or runs CLI commands |
+| `docker-compose.example.yml` | DocuBrowse + Ollama (internal network) |
+| `.dockerignore` | Keeps build context lean |
+
+```bash
+cp docker-compose.example.yml docker-compose.yml
+mkdir -p docs data
+docker compose up -d --build
+docker compose exec docubrowse python3 /app/docubrowser.py rescan
+```
+
+Do **not** publish DocuBrowse's port publicly. Keep `DOCUBROWSE_TRUSTED_CIDRS`
+limited to your private Compose network and put authentication in a BFF /
+reverse proxy in front.
+
 ---
 
 ## Architecture
@@ -1137,7 +1159,7 @@ Remediation of a full code-quality + security audit (details in
 ### Phase 3+ — Advanced
 - API key authentication
 - Document similarity clustering
-- Docker deployment
+- Docker deployment — example `Dockerfile` + `docker-compose.example.yml` (localhost-safe defaults; opt-in trusted CIDRs for private BFF peers)
 
 ---
 

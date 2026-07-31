@@ -1,0 +1,86 @@
+# Example Compose stack for DocuBrowse FOSS + Ollama.
+#
+# SECURITY
+#   - DocuBrowse has NO authentication.
+#   - Do NOT publish the docubrowse port to the internet.
+#   - Put an authenticated reverse proxy / BFF in front for any shared access.
+#   - DOCUBROWSE_TRUSTED_CIDRS opens the API to the Compose bridge only.
+#
+# Usage:
+#   cp docker-compose.example.yml docker-compose.yml
+#   mkdir -p ./docs ./data
+#   # place documents under ./docs
+#   docker compose up -d
+#   docker compose exec docubrowse docubrowser rescan
+#   curl -H 'Host: docubrowse' http://127.0.0.1:8643/api/status   # only if you publish the port for local debug
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-models:/root/.ollama
+    # Optional GPU (NVIDIA):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+    restart: unless-stopped
+
+  # One-shot model pull (runs after ollama is up). Safe to re-run.
+  ollama-init:
+    image: ollama/ollama:latest
+    depends_on:
+      - ollama
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        export OLLAMA_HOST=http://ollama:11434
+        echo "Waiting for Ollama at $$OLLAMA_HOST ..."
+        i=0
+        until ollama list >/dev/null 2>&1; do
+          i=$$((i+1))
+          if [ $$i -gt 60 ]; then
+            echo "Ollama did not become ready in time" >&2
+            exit 1
+          fi
+          sleep 2
+        done
+        ollama pull nomic-embed-text:latest
+        ollama pull dolphin3:latest
+        echo "Models ready."
+    restart: "no"
+
+  docubrowse:
+    build: .
+    image: docubrowse:local
+    depends_on:
+      - ollama
+    environment:
+      DOCUBROWSE_HEADLESS: "1"
+      DOCUBROWSE_PORT: "8643"
+      DOCUBROWSE_DB: /data/db/du-docs.db
+      DOCUBROWSE_WORK_DIR: /data/db
+      DOCUBROWSE_DOC_DIR: /data/docs
+      OLLAMA_HOST: http://ollama:11434
+      # Docker bridge defaults; tighten if your daemon uses a custom network.
+      DOCUBROWSE_TRUSTED_CIDRS: "172.16.0.0/12,10.0.0.0/8"
+      DOCUBROWSE_ALLOWED_HOSTS: "docubrowse"
+    volumes:
+      - ./docs:/data/docs:ro
+      - docubrowse-data:/data/db
+    # Internal only by default. Uncomment for local debugging from the host:
+    # ports:
+    #   - "127.0.0.1:8643:8643"
+    restart: unless-stopped
+    # Example: add your authenticated UI/BFF on the same network and call
+    # http://docubrowse:8643 from that service — never from the public internet.
+
+volumes:
+  ollama-models:
+  docubrowse-data:
