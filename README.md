@@ -369,10 +369,12 @@ Environment variables override matching config-file keys where applicable
 | `DOCUBROWSE_DB` / `DOCUBROWSE_DB_PATH` | overrides `db_path` | Path to `du-docs.db` |
 | `DOCUBROWSE_PORT` | overrides `port` | HTTP server port |
 | `DOCUBROWSE_WORK_DIR` | overrides `work_dir` | Working directory for runtime data |
+| `DOCUBROWSE_TRUSTED_CIDRS` | _(empty)_ | Comma-separated CIDRs/IPs allowed in addition to loopback (e.g. `172.16.0.0/12`). **Not authentication** — private networks only. |
+| `DOCUBROWSE_ALLOWED_HOSTS` | _(empty)_ | Extra Host header names (e.g. `docubrowse`) for container service names. |
 
 `doc_search.py` also accepts `DOCUBROWSE_DB` / `DOCUBROWSE_PORT` when argv is
-omitted, so a container entrypoint can start the server with env alone.
-Set `OLLAMA_HOST=http://ollama:11434` and `DOCUBROWSE_HEADLESS=1` in Docker Compose.
+omitted. There is still no user login — put auth in your reverse proxy / BFF
+and never publish DocuBrowse's port.
 
 ---
 
@@ -600,9 +602,14 @@ is hardened so a malicious web page you happen to visit can't reach it:
   numbers by ABA checksum + Federal Reserve prefix — so it both catches more
   real PII and avoids deleting docs over incidental number groups.
 
-The server is localhost-only — it binds the loopback subnet and rejects all
-non-loopback connections at the socket level. No authentication is needed
-because only the local user can reach the server.
+The server is localhost-only by default — it binds the loopback subnet and
+rejects all non-loopback connections at the socket level. No authentication
+is needed because only the local user can reach the server.
+
+Optional: set `DOCUBROWSE_TRUSTED_CIDRS` (and usually `DOCUBROWSE_ALLOWED_HOSTS`)
+to allow a private-network reverse proxy or BFF (e.g. Docker Compose) to reach
+the API. That is **not** public exposure and **not** authentication — keep the
+CIDR list private and put login in front of DocuBrowse.
 
 ---
 
