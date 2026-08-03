@@ -97,9 +97,35 @@ def _is_loopback(hostname: str) -> bool:
     except ValueError:
         return False
 OLLAMA_HOST = "http://localhost:11434"
-EMBEDDING_MODEL = "nomic-embed-text"
-SYNOPSIS_MODEL = "dolphin3:latest"
+_DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
+_DEFAULT_SYNOPSIS_MODEL = "dolphin3:latest"
+EMBEDDING_MODEL = (os.environ.get("DOCUBROWSE_EMBEDDING_MODEL") or "").strip() or _DEFAULT_EMBEDDING_MODEL
+SYNOPSIS_MODEL = (os.environ.get("DOCUBROWSE_SYNOPSIS_MODEL") or "").strip() or _DEFAULT_SYNOPSIS_MODEL
 SERVER_VERSION = "1.0.1"
+
+# nomic-embed-text-v2-moe expects task prefixes and caps near 512 tokens.
+_EMBED_DOC_PREFIX = "search_document: "
+_EMBED_QUERY_PREFIX = "search_query: "
+_EMBED_V2_MAX_CHARS = 2000
+
+
+def _embedding_model_base() -> str:
+    """Configured embedding model name without an Ollama :tag suffix."""
+    return EMBEDDING_MODEL.split(":", 1)[0]
+
+
+def _embedding_uses_nomic_v2_protocol() -> bool:
+    """True when the configured embedder needs v2-moe query/document prefixes."""
+    return _embedding_model_base() == "nomic-embed-text-v2-moe"
+
+
+def _format_embed_input(text: str, *, for_query: bool) -> str:
+    """Prepare text for /api/embed for the configured embedding model."""
+    if _embedding_uses_nomic_v2_protocol():
+        prefix = _EMBED_QUERY_PREFIX if for_query else _EMBED_DOC_PREFIX
+        return prefix + text[:_EMBED_V2_MAX_CHARS]
+    # Classic nomic-embed-text: longer document window, no task prefix.
+    return text[:2000] if for_query else text[:8000]
 
 _SERVER_START_TIME = None  # set by main(); used by /api/status
 # Cold Ollama starts (e.g. right after a reboot) need to load the model into
@@ -109,20 +135,20 @@ _SERVER_START_TIME = None  # set by main(); used by /api/status
 SYNOPSIS_TIMEOUT_SECS = 90
 
 # ── Synopsis model warmup ───────────────────────────────────────────────────
-# Ollama loads models on-demand. On 8 GB systems, loading dolphin3 (~4.9 GB)
-# into RAM can take long enough that the first synopsis request times out —
-# especially for large documents.  A lightweight warmup (num_predict=1) forces
-# the model into memory before any user requests it.
+# Ollama loads models on-demand. Loading the synopsis model into RAM can take
+# long enough that the first synopsis request times out — especially for large
+# documents.  A lightweight warmup (num_predict=1) forces the model into memory
+# before any user requests it.
 #
 # To avoid OOM on low-RAM machines, the warmup waits until any running
 # scan/embed finishes (the embedding model is unloaded by Ollama once idle,
-# freeing RAM for dolphin3).
+# freeing RAM for the synopsis model).
 
 SYNOPSIS_WARM = False   # set True once warmup succeeds
 
 
 def _warmup_synopsis_model():
-    """Send a trivial prompt to dolphin3 so Ollama loads it into RAM."""
+    """Send a trivial prompt to the synopsis model so Ollama loads it into RAM."""
     global SYNOPSIS_WARM   # pylint: disable=global-statement
     try:
         url = f"{OLLAMA_HOST}/api/generate"
@@ -137,7 +163,7 @@ def _warmup_synopsis_model():
         with urlopen(request, timeout=120) as resp:
             resp.read()
         SYNOPSIS_WARM = True
-        print("  Synopsis model: OK (dolphin3 loaded)")
+        print(f"  Synopsis model: OK ({SYNOPSIS_MODEL} loaded)")
     except (URLError, socket.timeout, OSError) as exc:
         print(f"  Synopsis model: ⚠ warmup failed ({exc})")
 
@@ -157,7 +183,7 @@ def _is_scan_running() -> bool:
 
 
 def _deferred_synopsis_warmup():
-    """Background thread: wait for scan/embed to finish, then warm up dolphin3."""
+    """Background thread: wait for scan/embed to finish, then warm up synopsis model."""
     if _is_scan_running():
         print("  Synopsis model: deferring warmup until scan/embed finishes...")
         while _is_scan_running():
@@ -191,7 +217,7 @@ def blob_to_vector(blob: bytes) -> list:
 
 
 def embed_text(text: str) -> list:
-    """Get embedding from Ollama."""
+    """Get embedding from Ollama for a search query."""
     if not text or not text.strip():
         return None
 
@@ -199,7 +225,7 @@ def embed_text(text: str) -> list:
         url = f"{OLLAMA_HOST}/api/embed"
         payload = json.dumps({
             "model": EMBEDDING_MODEL,
-            "input": text[:2000]
+            "input": _format_embed_input(text, for_query=True),
         }).encode('utf-8')
 
         request = Request(url, data=payload, method='POST')
@@ -1639,7 +1665,8 @@ def main():   # pylint: disable=too-many-statements
     print("DocuBrowse Search Server")
     print(f"  Database: {db_path}")
     print(f"  Ollama: {OLLAMA_HOST}")
-    print(f"  Model: {EMBEDDING_MODEL}")
+    print(f"  Embedding model: {EMBEDDING_MODEL}")
+    print(f"  Synopsis model: {SYNOPSIS_MODEL}")
     print(f"  Listening on http://127.0.0.0/8:{port}  (loopback subnet only)")
     print("  Any 127.x.x.x address works; all external interfaces rejected.")
 
@@ -1653,7 +1680,7 @@ def main():   # pylint: disable=too-many-statements
         print("  Embeddings: ⚠ FAILED — semantic search will return nothing.")
         print("              Check that Ollama is running and the model is pulled.")
 
-    # Warm up the synopsis model (dolphin3) in the background so the first
+    # Warm up the synopsis model in the background so the first
     # synopsis request doesn't time out on low-RAM systems.  If a scan/embed
     # is in progress, the warmup waits for it to finish first to avoid OOM.
     warmup_thread = threading.Thread(target=_deferred_synopsis_warmup, daemon=True)

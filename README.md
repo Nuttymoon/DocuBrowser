@@ -356,6 +356,40 @@ work_dir     = /home/user/DocuBrowse
 | `port` | `8643` |
 | `work_dir` | `<script dir>` |
 
+### Ollama models (environment)
+
+DocuBrowse uses two local Ollama models by default: `nomic-embed-text` for
+semantic-search embeddings and `dolphin3:latest` for on-demand document
+synopses. Both names can be overridden without patching source:
+
+| Variable | Default | Role |
+|----------|---------|------|
+| `DOCUBROWSE_EMBEDDING_MODEL` | `nomic-embed-text` | Embedding model passed to Ollama `/api/embed` |
+| `DOCUBROWSE_SYNOPSIS_MODEL` | `dolphin3:latest` | Chat/generate model used for synopses |
+
+`ensure_ollama.py` pulls whichever models are configured. After changing the
+embedding model, run `docubrowser embed` (or `docubrowser.py embed`) so existing
+rows are re-embedded — the embedder refreshes any vector whose stored `model`
+column does not match the configured name.
+
+When `DOCUBROWSE_EMBEDDING_MODEL` is `nomic-embed-text-v2-moe` (with or without
+a tag), DocuBrowse automatically applies that model's required
+`search_query:` / `search_document:` prefixes and a shorter input budget.
+
+**Multilingual / French corpora:** the stock defaults are English-leaning. A
+stronger local pair for French and mixed-language libraries is:
+
+```bash
+export DOCUBROWSE_EMBEDDING_MODEL=nomic-embed-text-v2-moe
+export DOCUBROWSE_SYNOPSIS_MODEL=ministral-3:8b
+ollama pull nomic-embed-text-v2-moe
+ollama pull ministral-3:8b
+docubrowser embed
+```
+
+`ministral-3:8b` needs a recent Ollama build and roughly 6 GB of model weights
+(plan on ~12 GB+ system RAM for comfortable use alongside the embedder).
+
 ---
 
 ## Architecture
