@@ -36,10 +36,57 @@ if sys.platform == "win32":
         pass
 
 # (model name, approx download size, what it's used for)
-REQUIRED_MODELS = [
-    ('nomic-embed-text:latest', '~274 MB', 'semantic search embeddings (ingestion)'),
-    ('dolphin3:latest', '~4.9 GB', 'document synopsis generation (operational AI)'),
-]
+# Defaults match a stock desktop install. Operators can override via
+# DOCUBROWSE_EMBEDDING_MODEL / DOCUBROWSE_SYNOPSIS_MODEL (see README).
+_DEFAULT_EMBEDDING_MODEL = 'nomic-embed-text:latest'
+_DEFAULT_SYNOPSIS_MODEL = 'dolphin3:latest'
+
+# Approximate download sizes for known models (shown during interactive pull).
+_MODEL_SIZE_HINTS = {
+    'nomic-embed-text': '~274 MB',
+    'nomic-embed-text-v2-moe': '~958 MB',
+    'dolphin3': '~4.9 GB',
+    'ministral-3': '~6.0 GB',
+    'mistral-nemo': '~7.1 GB',
+    'mistral': '~4.4 GB',
+    'qwen3': '~5.2 GB',
+}
+
+
+def _env_model(name: str, default: str) -> str:
+    """Return a stripped env override for *name*, or *default* when unset."""
+    return (os.environ.get(name) or '').strip() or default
+
+
+def _model_base(model: str) -> str:
+    """Strip an Ollama :tag suffix (``nomic-embed-text:latest`` → ``nomic-embed-text``)."""
+    return model.split(':', 1)[0]
+
+
+def _size_hint(model: str) -> str:
+    """Best-effort download size string for interactive pull prompts."""
+    base = _model_base(model)
+    if base in _MODEL_SIZE_HINTS:
+        return _MODEL_SIZE_HINTS[base]
+    # Tag-as-size families (ministral-3:8b, qwen3:8b, …)
+    for key, hint in _MODEL_SIZE_HINTS.items():
+        if base == key or base.startswith(key + '-') or model.startswith(key + ':'):
+            return hint
+    return 'size varies'
+
+
+def required_models() -> list:
+    """Return [(model, size_hint, purpose), ...] for the configured Ollama models."""
+    embedding = _env_model('DOCUBROWSE_EMBEDDING_MODEL', _DEFAULT_EMBEDDING_MODEL)
+    synopsis = _env_model('DOCUBROWSE_SYNOPSIS_MODEL', _DEFAULT_SYNOPSIS_MODEL)
+    return [
+        (embedding, _size_hint(embedding), 'semantic search embeddings (ingestion)'),
+        (synopsis, _size_hint(synopsis), 'document synopsis generation (operational AI)'),
+    ]
+
+
+# Kept as a module-level name for any callers/tests that imported REQUIRED_MODELS.
+REQUIRED_MODELS = required_models()
 
 
 def _ollama_api() -> str:
@@ -295,7 +342,7 @@ def main():
         ok('Ollama service reachable.')
 
     names = installed_models()
-    for model, size, purpose in REQUIRED_MODELS:
+    for model, size, purpose in required_models():
         if model_present(model, names):
             ok(f'{model} model present.')
         else:

@@ -59,8 +59,29 @@ def _ollama_host() -> str:
 
 
 OLLAMA_HOST     = _ollama_host()
-EMBEDDING_MODEL = "nomic-embed-text"
+_DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
+EMBEDDING_MODEL = (
+    (os.environ.get("DOCUBROWSE_EMBEDDING_MODEL") or "").strip()
+    or _DEFAULT_EMBEDDING_MODEL
+)
 BATCH_SIZE      = 25
+
+# nomic-embed-text-v2-moe expects a document prefix and caps near 512 tokens.
+_EMBED_DOC_PREFIX = "search_document: "
+_EMBED_V2_MAX_CHARS = 2000
+
+
+def _embedding_uses_nomic_v2_protocol() -> bool:
+    """True when the configured embedder needs v2-moe document prefixes."""
+    return EMBEDDING_MODEL.split(":", 1)[0] == "nomic-embed-text-v2-moe"
+
+
+def _format_embed_input(text: str) -> str:
+    """Prepare document text for /api/embed for the configured embedding model."""
+    if _embedding_uses_nomic_v2_protocol():
+        return _EMBED_DOC_PREFIX + text[:_EMBED_V2_MAX_CHARS]
+    # Classic nomic-embed-text supports a long context window.
+    return text[:8000]
 
 # GPU-aware default: 6 workers with CUDA, 3 for CPU-only Ollama
 try:
@@ -111,7 +132,7 @@ def _embed_one(args: tuple) -> tuple:
         url     = f"{OLLAMA_HOST}/api/embed"
         payload = json.dumps({
             "model": EMBEDDING_MODEL,
-            "input": text_blob[:8000],   # nomic-embed-text supports up to 8192 tokens
+            "input": _format_embed_input(text_blob),
         }).encode("utf-8")
         req = Request(url, data=payload, method="POST")
         req.add_header("Content-Type", "application/json")
@@ -153,7 +174,7 @@ def embed_docs(db_path: str, limit: int = None, workers: int = DEFAULT_WORKERS):
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
 
-    # Docs that need embedding
+    # Docs that need embedding (missing, stale vs document, or wrong model)
     query = """
         SELECT d.id, d.name, d.title, d.description, d.content_snippet
         FROM documents d
@@ -161,12 +182,14 @@ def embed_docs(db_path: str, limit: int = None, workers: int = DEFAULT_WORKERS):
         WHERE de.doc_id IS NULL
            OR de.updated_at IS NULL
            OR de.updated_at < d.updated_at
+           OR de.model IS NULL
+           OR de.model != ?
         ORDER BY d.id
     """
     if limit:
-        query += f" LIMIT {limit}"
+        query += f" LIMIT {int(limit)}"
 
-    rows    = conn.execute(query).fetchall()
+    rows    = conn.execute(query, (EMBEDDING_MODEL,)).fetchall()
     total   = len(rows)
 
     if total == 0:

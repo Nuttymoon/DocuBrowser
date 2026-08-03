@@ -364,6 +364,8 @@ Environment variables override matching config-file keys where applicable
 | Variable | Default / overrides | Description |
 |----------|---------------------|-------------|
 | `OLLAMA_HOST` | `http://localhost:11434` | Base URL for the Ollama HTTP API. Also accepted as `DOCUBROWSE_OLLAMA_HOST`. |
+| `DOCUBROWSE_EMBEDDING_MODEL` | `nomic-embed-text` | Ollama embedding model for semantic search. |
+| `DOCUBROWSE_SYNOPSIS_MODEL` | `dolphin3:latest` | Ollama chat/generate model for document synopses. |
 | `DOCUBROWSE_HEADLESS` | unset | When `1`/`true`/`yes`/`on`: skip interactive Ollama install/start prompts; disable desktop `open`. |
 | `DOCUBROWSE_DOC_DIR` | overrides `doc_dir` | Primary document directory to index |
 | `DOCUBROWSE_DB` / `DOCUBROWSE_DB_PATH` | overrides `db_path` | Path to `du-docs.db` |
@@ -375,6 +377,29 @@ Environment variables override matching config-file keys where applicable
 `doc_search.py` also accepts `DOCUBROWSE_DB` / `DOCUBROWSE_PORT` when argv is
 omitted. There is still no user login — put auth in your reverse proxy / BFF
 and never publish DocuBrowse's port.
+
+`ensure_ollama.py` pulls whichever embedding and synopsis models are configured.
+After changing `DOCUBROWSE_EMBEDDING_MODEL`, run `docubrowser embed` so existing
+rows are re-embedded — the embedder refreshes any vector whose stored `model`
+column does not match the configured name.
+
+When `DOCUBROWSE_EMBEDDING_MODEL` is `nomic-embed-text-v2-moe` (with or without
+a tag), DocuBrowse automatically applies that model's required
+`search_query:` / `search_document:` prefixes and a shorter input budget.
+
+**Multilingual / French corpora:** the stock defaults are English-leaning. A
+stronger local pair for French and mixed-language libraries is:
+
+```bash
+export DOCUBROWSE_EMBEDDING_MODEL=nomic-embed-text-v2-moe
+export DOCUBROWSE_SYNOPSIS_MODEL=ministral-3:8b
+ollama pull nomic-embed-text-v2-moe
+ollama pull ministral-3:8b
+docubrowser embed
+```
+
+`ministral-3:8b` needs a recent Ollama build and roughly 6 GB of model weights
+(plan on ~12 GB+ system RAM for comfortable use alongside the embedder).
 
 ### Docker (example)
 
@@ -403,6 +428,7 @@ entrypoint only special-cases `serve` (default) and `shell`.
 Do **not** publish DocuBrowse's port publicly. Keep `DOCUBROWSE_TRUSTED_CIDRS`
 limited to your private Compose network and put authentication in a BFF /
 reverse proxy in front.
+
 
 ---
 
