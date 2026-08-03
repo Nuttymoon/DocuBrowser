@@ -1,18 +1,25 @@
-# Example Compose stack for DocuBrowse FOSS + Ollama.
+# Example Compose stack for DocuBrowse FOSS + Ollama + NGINX.
 #
 # SECURITY
 #   - DocuBrowse has NO authentication.
-#   - Do NOT publish the docubrowse port to the internet.
-#   - Put an authenticated reverse proxy / BFF in front for any shared access.
+#   - Only the nginx service publishes a host port (HTTP, no TLS yet).
+#   - DocuBrowse itself stays on the Compose network — do not publish :8643.
 #   - DOCUBROWSE_TRUSTED_CIDRS opens the API to the Compose bridge only.
+#   - Exposing this over the internet without auth/TLS is insecure; add both
+#     before any shared or production use.
 #
 # Usage:
 #   cp docker-compose.example.yml docker-compose.yml
 #   mkdir -p ./docs ./data
 #   # place documents under ./docs
+#   # Optional: hostname/IP browsers use (needed for Settings / mutations):
+#   #   export DOCUBROWSE_PUBLIC_HOST=docs.example.com
+#   # Optional: host port if 80 is taken:
+#   #   export DOCUBROWSE_HTTP_PORT=8080
 #   docker compose up -d
 #   docker compose exec docubrowse docubrowser rescan
-#   curl -H 'Host: docubrowse' http://127.0.0.1:8643/api/status   # only if you publish the port for local debug
+#   # From the host (via nginx):
+#   curl http://127.0.0.1:${DOCUBROWSE_HTTP_PORT:-80}/api/status
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -70,16 +77,27 @@ services:
       OLLAMA_HOST: http://ollama:11434
       # Docker bridge defaults; tighten if your daemon uses a custom network.
       DOCUBROWSE_TRUSTED_CIDRS: "172.16.0.0/12,10.0.0.0/8"
-      DOCUBROWSE_ALLOWED_HOSTS: "docubrowse"
+      # "docubrowse" matches nginx's rewritten Host. Add the public name/IP
+      # browsers use so Origin/Referer checks allow Settings and other POSTs.
+      DOCUBROWSE_ALLOWED_HOSTS: "docubrowse,${DOCUBROWSE_PUBLIC_HOST:-}"
     volumes:
       - ./docs:/data/docs:ro
       - docubrowse-data:/data/db
-    # Internal only by default. Uncomment for local debugging from the host:
+    # Internal only — reach the UI through nginx, not this port.
+    # Uncomment for local debugging from the host:
     # ports:
     #   - "127.0.0.1:8643:8643"
     restart: unless-stopped
-    # Example: add your authenticated UI/BFF on the same network and call
-    # http://docubrowse:8643 from that service — never from the public internet.
+
+  nginx:
+    image: nginx:1.27-alpine
+    depends_on:
+      - docubrowse
+    ports:
+      - "${DOCUBROWSE_HTTP_PORT:-80}:80"
+    volumes:
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    restart: unless-stopped
 
 volumes:
   ollama-models:

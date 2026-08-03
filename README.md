@@ -410,24 +410,32 @@ An example container layout ships in the repo:
 | `Dockerfile` | DocuBrowse image (headless; Calibre included) |
 | `docker/entrypoint.sh` | Default `serve` (HTTP server) or `shell`; otherwise passes through to PATH |
 | `docker/docubrowser` | `docubrowser` CLI shim on `PATH` |
-| `docker-compose.example.yml` | DocuBrowse + Ollama (internal network) |
+| `docker/nginx/default.conf` | Minimal NGINX reverse proxy (HTTP only) |
+| `docker-compose.example.yml` | DocuBrowse + Ollama + NGINX |
 | `.dockerignore` | Keeps build context lean |
 
 ```bash
 cp docker-compose.example.yml docker-compose.yml
 mkdir -p docs data
+# Optional: public hostname/IP (needed for Settings / other browser POSTs)
+# export DOCUBROWSE_PUBLIC_HOST=docs.example.com
+# Optional: host port if 80 is taken
+# export DOCUBROWSE_HTTP_PORT=8080
 docker compose up -d --build
 docker compose exec docubrowse docubrowser rescan
 # same shape with run:
 docker compose run --rm docubrowse docubrowser rescan
+# UI via nginx (default http://<host>/ )
+curl http://127.0.0.1:${DOCUBROWSE_HTTP_PORT:-80}/api/status
 ```
 
 CLI commands always go through the `docubrowser` shim (`run` and `exec`). The
 entrypoint only special-cases `serve` (default) and `shell`.
 
-Do **not** publish DocuBrowse's port publicly. Keep `DOCUBROWSE_TRUSTED_CIDRS`
-limited to your private Compose network and put authentication in a BFF /
-reverse proxy in front.
+Only NGINX publishes a host port. DocuBrowse stays on the Compose network —
+do **not** publish `:8643`. There is still no login and no TLS in this example;
+add authentication and HTTPS before any shared or production exposure. Keep
+`DOCUBROWSE_TRUSTED_CIDRS` limited to your private Compose network.
 
 
 ---
@@ -1191,7 +1199,7 @@ Remediation of a full code-quality + security audit (details in
 ### Phase 3+ — Advanced
 - API key authentication
 - Document similarity clustering
-- Docker deployment — example `Dockerfile` + `docker-compose.example.yml` (localhost-safe defaults; opt-in trusted CIDRs for private BFF peers)
+- Docker deployment — example `Dockerfile` + `docker-compose.example.yml` with NGINX HTTP reverse proxy (DocuBrowse stays internal; add auth/TLS before shared use)
 
 ---
 
