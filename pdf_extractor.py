@@ -6,9 +6,10 @@ PDF extractor module for DocuBrowse.
 Handles PDF text extraction, metadata parsing, and error handling.
 """
 
+import os
 import sys
 from pathlib import Path
-from typing import Dict
+from typing import Dict, FrozenSet
 
 # Try importing pdfplumber and pypdf independently.
 # Both may be installed simultaneously; pdfplumber is preferred for extraction
@@ -37,6 +38,23 @@ except ImportError:
 
 
 MAX_PAGES = 150   # cap per-PDF to bound memory use and extraction time
+
+# English function words excluded from auto-tags (generate_keywords).
+# Enrich via FREQUENT_WORDS_BLACKLIST (comma-separated), e.g. French:
+#   FREQUENT_WORDS_BLACKLIST=des,les,par,pour,une,dans,sur,avec
+_DEFAULT_FREQUENT_WORDS_BLACKLIST = frozenset({
+    "the", "and", "for", "that", "with", "from", "this",
+})
+
+
+def _frequent_words_blacklist() -> FrozenSet[str]:
+    """Hardcoded stop words plus any from FREQUENT_WORDS_BLACKLIST."""
+    raw = os.environ.get("FREQUENT_WORDS_BLACKLIST", "").strip()
+    if not raw:
+        return _DEFAULT_FREQUENT_WORDS_BLACKLIST
+    extra = {w.strip().lower() for w in raw.split(",") if w.strip()}
+    return _DEFAULT_FREQUENT_WORDS_BLACKLIST | extra
+
 
 # Office applications embed the source filename as the PDF title, e.g.:
 #   "Microsoft Word - Contract.docx"
@@ -273,12 +291,14 @@ def generate_keywords(text: str, title: str = '', max_keywords: int = 10) -> lis
         List of keywords (lowercase)
     """
     keywords = set()
+    blacklist = _frequent_words_blacklist()
 
     # Extract title words
     if title:
         for word in title.lower().split():
-            if len(word) > 3:
-                keywords.add(word.strip('.,;:'))
+            clean = word.strip('.,;:')
+            if len(clean) > 3 and clean not in blacklist:
+                keywords.add(clean)
 
     # Extract common noun-like words (simple heuristic: all-caps words, frequent words)
     if text:
@@ -291,7 +311,7 @@ def generate_keywords(text: str, title: str = '', max_keywords: int = 10) -> lis
 
         # Get top frequent words
         for word, freq in sorted(word_freq.items(), key=lambda x: x[1], reverse=True):
-            if freq >= 3 and word not in ['the', 'and', 'for', 'that', 'with', 'from', 'this']:
+            if freq >= 3 and word not in blacklist:
                 keywords.add(word)
                 if len(keywords) >= max_keywords:
                     break

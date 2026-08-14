@@ -373,6 +373,7 @@ Environment variables override matching config-file keys where applicable
 | `DOCUBROWSE_WORK_DIR` | overrides `work_dir` | Working directory for runtime data |
 | `DOCUBROWSE_TRUSTED_CIDRS` | _(empty)_ | Comma-separated CIDRs/IPs allowed in addition to loopback (e.g. `172.16.0.0/12`). **Not authentication** — private networks only. |
 | `DOCUBROWSE_ALLOWED_HOSTS` | _(empty)_ | Extra Host header names (e.g. `docubrowse`) for container service names. |
+| `FREQUENT_WORDS_BLACKLIST` | _(empty)_ | Comma-separated words added to the built-in English stop list when auto-tagging (e.g. `des,les,par,pour,une,dans`). |
 
 `doc_search.py` also accepts `DOCUBROWSE_DB` / `DOCUBROWSE_PORT` when argv is
 omitted. There is still no user login — put auth in your reverse proxy / BFF
