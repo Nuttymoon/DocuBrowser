@@ -12,6 +12,9 @@ Tables:
   - doc_tags: auto-generated + manual tags
   - doc_embeddings: float32 vectors (BLOB)
   - doc_fts: FTS5 virtual table (contentless)
+  - doc_chunks: page/passage chunks (PDF page-first)
+  - chunk_fts: FTS5 virtual table over chunk text (contentless)
+  - chunk_embeddings: float32 vectors per chunk (BLOB)
   - scan_log: scan history
 """
 
@@ -139,6 +142,37 @@ def init_db(conn):
             name, title, author, subject, description, content_snippet, tags,
             content='', content_rowid='rowid'
         );
+
+        -- Passage/page chunks (PDF page-first hybrid; other formats later)
+        CREATE TABLE IF NOT EXISTS doc_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id INTEGER NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            page INTEGER,
+            page_end INTEGER,
+            char_start INTEGER,
+            char_end INTEGER,
+            text TEXT NOT NULL,
+            token_hint INTEGER,
+            updated_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (doc_id) REFERENCES documents(id) ON DELETE CASCADE,
+            UNIQUE(doc_id, chunk_index)
+        );
+        CREATE INDEX IF NOT EXISTS idx_doc_chunks_doc_id ON doc_chunks(doc_id);
+        CREATE INDEX IF NOT EXISTS idx_doc_chunks_page ON doc_chunks(doc_id, page);
+
+        CREATE TABLE IF NOT EXISTS chunk_embeddings (
+            chunk_id INTEGER PRIMARY KEY,
+            embedding BLOB,
+            model TEXT,
+            updated_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (chunk_id) REFERENCES doc_chunks(id) ON DELETE CASCADE
+        );
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
+            text,
+            content='', content_rowid='rowid'
+        );
     ''')
 
     # Migration: ensure all expected columns exist in documents table
@@ -238,12 +272,14 @@ def delete_documents(conn, doc_ids, commit: bool = True) -> int:
 
     Single source of truth for document deletion (used by the UI delete,
     dupclean, PII purge, scan-missing and ignore-dir purge). Deleting from
-    `documents` CASCADEs to doc_tags and doc_embeddings (foreign_keys is
-    enabled here to be sure). doc_fts is a contentless FTS5 table that does
-    NOT support DELETE — it raises "cannot DELETE from contentless fts5
-    table" — so its derived rows are intentionally left as harmless orphans:
-    keyword search prunes any rowid that no longer maps to a document
-    (doc_search._valid_doc_ids), so a deleted document never surfaces.
+    `documents` CASCADEs to doc_tags, doc_embeddings, doc_chunks, and
+    chunk_embeddings (foreign_keys is enabled here to be sure). doc_fts and
+    chunk_fts are contentless FTS5 tables that do NOT support DELETE — they
+    raise "cannot DELETE from contentless fts5 table" — so their derived
+    rows are intentionally left as harmless orphans: keyword search prunes
+    any rowid that no longer maps to a document/chunk
+    (doc_search._valid_doc_ids / _valid_chunk_ids), so deleted rows never
+    surface.
 
     Pass commit=False to take part in a larger all-or-nothing transaction.
     """
@@ -330,6 +366,17 @@ def _selftest() -> None:   # pylint: disable=too-many-statements,too-many-locals
         except sqlite3.OperationalError as e:
             print(f"\n  - doc_fts: ERROR - {e}")
 
+        try:
+            conn.execute("SELECT text FROM chunk_fts LIMIT 0")
+            print("  - chunk_fts: FTS5 virtual table OK")
+        except sqlite3.OperationalError as e:
+            print(f"  - chunk_fts: ERROR - {e}")
+
+        for required in ("doc_chunks", "chunk_embeddings"):
+            if required not in table_names:
+                raise AssertionError(f"missing table: {required}")
+            print(f"  - {required}: present")
+
         # Test inserting a document
         print("\nTesting insert operations...")
 
@@ -378,6 +425,26 @@ def _selftest() -> None:   # pylint: disable=too-many-statements,too-many-locals
         ''', (doc_id, 'example.pdf', 'Example Document',
               'A test document for embedding search', 'pdf example test'))
         print("  - Inserted FTS record")
+
+        # Insert a passage chunk + embedding + FTS
+        cur = conn.execute('''
+            INSERT INTO doc_chunks
+                (doc_id, chunk_index, page, page_end, char_start, char_end,
+                 text, token_hint, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (doc_id, 0, 1, 1, 0, 42, 'A test passage on page one.', 8,
+              datetime.now().isoformat()))
+        chunk_id = cur.lastrowid
+        conn.execute(
+            "INSERT INTO chunk_fts (rowid, text) VALUES (?, ?)",
+            (chunk_id, 'A test passage on page one.'),
+        )
+        conn.execute('''
+            INSERT INTO chunk_embeddings (chunk_id, embedding, model, updated_at)
+            VALUES (?, ?, ?, ?)
+        ''', (chunk_id, embedding_blob, 'nomic-embed-text',
+              datetime.now().isoformat()))
+        print(f"  - Inserted chunk ID {chunk_id} + embedding + FTS")
 
         # Insert scan log entry
         conn.execute('''
@@ -444,6 +511,17 @@ def _selftest() -> None:   # pylint: disable=too-many-statements,too-many-locals
             'SELECT COUNT(*) FROM doc_tags WHERE doc_id = ?', (doc_id,)
         ).fetchone()[0]
         print(f"  - Tags after delete: {remaining_tags} (cascade worked: {remaining_tags == 0})")
+
+        remaining_chunks = conn.execute(
+            'SELECT COUNT(*) FROM doc_chunks WHERE doc_id = ?', (doc_id,)
+        ).fetchone()[0]
+        remaining_cemb = conn.execute(
+            'SELECT COUNT(*) FROM chunk_embeddings WHERE chunk_id = ?', (chunk_id,)
+        ).fetchone()[0]
+        print(f"  - Chunks after delete: {remaining_chunks} "
+              f"(cascade worked: {remaining_chunks == 0})")
+        print(f"  - Chunk embeddings after delete: {remaining_cemb} "
+              f"(cascade worked: {remaining_cemb == 0})")
 
         conn.close()
 

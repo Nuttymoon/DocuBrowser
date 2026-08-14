@@ -515,6 +515,141 @@ def _valid_doc_ids(conn) -> set:
     return ids
 
 
+# ── Chunk embedding matrix + keyword scores (passage search) ──────────────────
+_CHUNK_EMB_CACHE = {"key": None, "ids": None, "matrix": None, "vectors": None}
+_CHUNK_EMB_LOCK = threading.Lock()
+_CHUNKID_CACHE = {"key": None, "ids": None}
+
+
+def _valid_chunk_ids(conn) -> set:
+    """Live chunk ids — prunes orphan contentless chunk_fts rowids."""
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM doc_chunks"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return set()
+    key = (row[0], row[1])
+    if _CHUNKID_CACHE["key"] == key:
+        return _CHUNKID_CACHE["ids"]
+    ids = {r[0] for r in conn.execute("SELECT id FROM doc_chunks")}
+    _CHUNKID_CACHE.update({"key": key, "ids": ids})
+    return ids
+
+
+def _load_chunk_embedding_matrix(conn):
+    """Return (ids, matrix, vectors) for all chunk embeddings, cached."""
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM chunk_embeddings"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return [], None, []
+    key = (row[0], row[1])
+    if _CHUNK_EMB_CACHE["key"] == key:
+        return (_CHUNK_EMB_CACHE["ids"], _CHUNK_EMB_CACHE["matrix"],
+                _CHUNK_EMB_CACHE["vectors"])
+    with _CHUNK_EMB_LOCK:
+        if _CHUNK_EMB_CACHE["key"] == key:
+            return (_CHUNK_EMB_CACHE["ids"], _CHUNK_EMB_CACHE["matrix"],
+                    _CHUNK_EMB_CACHE["vectors"])
+        ids, vectors = [], []
+        for chunk_id, blob in conn.execute(
+            "SELECT chunk_id, embedding FROM chunk_embeddings"
+        ):
+            vec = blob_to_vector(blob)
+            if vec:
+                ids.append(chunk_id)
+                vectors.append(vec)
+        matrix = None
+        if _np is not None and vectors:
+            matrix = _np.asarray(vectors, dtype=_np.float32)
+            norms = _np.linalg.norm(matrix, axis=1, keepdims=True)
+            norms[norms == 0] = 1.0
+            matrix = matrix / norms
+        _CHUNK_EMB_CACHE.update({
+            "key": key, "ids": ids, "matrix": matrix, "vectors": vectors,
+        })
+        return ids, matrix, vectors
+
+
+def _chunk_semantic_scores(conn, query_vec) -> dict:
+    """Map chunk_id -> cosine similarity."""
+    if not query_vec:
+        return {}
+    ids, matrix, vectors = _load_chunk_embedding_matrix(conn)
+    if not ids:
+        return {}
+    if _np is not None and matrix is not None:
+        qv = _np.asarray(query_vec, dtype=_np.float32)
+        n = _np.linalg.norm(qv)
+        if n == 0:
+            return {}
+        sims = matrix @ (qv / n)
+        return {cid: float(s) for cid, s in zip(ids, sims)}
+    return {cid: cosine_similarity(query_vec, vec)
+            for cid, vec in zip(ids, vectors)}
+
+
+def _chunk_keyword_scores(conn, q: str) -> dict:
+    """Map chunk_id -> normalized BM25 score via chunk_fts."""
+    expr = _fts_match_expr(q)
+    if not expr:
+        return {}
+    try:
+        rows = conn.execute(
+            "SELECT rowid, bm25(chunk_fts, 1.0) AS rank "
+            "FROM chunk_fts WHERE chunk_fts MATCH ? ORDER BY rank",
+            (expr,)
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    if not rows:
+        return {}
+    raw = {rowid: -rank for rowid, rank in rows}
+    best = max(raw.values())
+    if best <= 0:
+        return {}
+    return {cid: val / best for cid, val in raw.items()}
+
+
+def _snippet_around_query(text: str, q: str, window: int = 240) -> str:
+    """Return a ~window-char snippet around the first query term match."""
+    if not text:
+        return ""
+    text = text.replace("\n", " ").strip()
+    if not q:
+        return text[:window] + ("…" if len(text) > window else "")
+
+    # Prefer first bare token / phrase from the query.
+    phrases = re.findall(r'"([^"]+)"', q)
+    tokens = re.findall(r'\w+', re.sub(r'"[^"]*"', ' ', q).lower())
+    needles = [p.strip().lower() for p in phrases if p.strip()] + tokens
+
+    lower = text.lower()
+    hit = -1
+    for needle in needles:
+        if not needle:
+            continue
+        hit = lower.find(needle)
+        if hit >= 0:
+            break
+
+    if hit < 0:
+        return text[:window] + ("…" if len(text) > window else "")
+
+    half = window // 2
+    start = max(0, hit - half)
+    end = min(len(text), start + window)
+    start = max(0, end - window)
+    snippet = text[start:end].strip()
+    if start > 0:
+        snippet = "…" + snippet
+    if end < len(text):
+        snippet = snippet + "…"
+    return snippet
+
+
 class DocuBrowseServer(ThreadingHTTPServer):
     """ThreadingHTTPServer that enforces loopback-only access by default.
 
@@ -667,6 +802,7 @@ class DocSearchHandler(BaseHTTPRequestHandler):
         }
         with_query = {
             '/api/search':      self.handle_search,
+            '/api/chunk-search': self.handle_chunk_search,
             '/api/synopsis':    self.handle_synopsis_get,
             '/api/browse':      self.handle_browse,
         }
@@ -748,12 +884,25 @@ class DocSearchHandler(BaseHTTPRequestHandler):
             'SELECT COUNT(DISTINCT tag) FROM doc_tags'
         ).fetchone()[0]
 
+        try:
+            chunks = conn.execute(
+                'SELECT COUNT(*) FROM doc_chunks'
+            ).fetchone()[0]
+            chunks_embedded = conn.execute(
+                'SELECT COUNT(*) FROM chunk_embeddings'
+            ).fetchone()[0]
+        except sqlite3.OperationalError:
+            chunks = 0
+            chunks_embedded = 0
+
         conn.close()
 
         self.json_response({
             "total_docs": total_docs,
             "embedded": embedded,
             "unique_tags": unique_tags,
+            "chunks": chunks,
+            "chunks_embedded": chunks_embedded,
             "timestamp": datetime.now().isoformat()
         })
 
@@ -1037,6 +1186,148 @@ class DocSearchHandler(BaseHTTPRequestHandler):
             "total": total_results,
             "offset": offset,
             "has_more": has_more
+        })
+
+    def handle_chunk_search(self, query: dict):
+        """GET /api/chunk-search — passage/page hits with snippets.
+
+        Document-level ``/api/search`` is unchanged; this endpoint returns
+        ranked chunks (PDF pages / sub-chunks) for the custom UI.
+        """
+        # pylint: disable=too-many-locals,too-many-branches,too-many-statements
+        q = query.get('q', [''])[0].strip()
+        mode = query.get('mode', ['both'])[0]
+        offset = int(query.get('offset', ['0'])[0])
+        limit = max(1, min(100, int(query.get('limit', ['50'])[0])))
+        doc_id_filter = None
+        if query.get('doc_id'):
+            try:
+                doc_id_filter = int(query.get('doc_id', ['0'])[0])
+            except (TypeError, ValueError):
+                doc_id_filter = None
+
+        if not q:
+            self.json_response({
+                "chunks": [],
+                "query": "",
+                "mode": mode,
+                "count": 0,
+                "total": 0,
+                "offset": offset,
+                "has_more": False,
+                "error": "Missing q parameter",
+            })
+            return
+
+        conn = get_db(self.db_path)
+
+        kw_scores = (
+            _chunk_keyword_scores(conn, q) if mode in ('both', 'keyword') else {}
+        )
+        if kw_scores:
+            valid = _valid_chunk_ids(conn)
+            kw_scores = {k: v for k, v in kw_scores.items() if k in valid}
+
+        sem_scores = (
+            _chunk_semantic_scores(conn, embed_text(q))
+            if mode in ('both', 'semantic') else {}
+        )
+
+        if doc_id_filter is not None:
+            # Restrict score maps to chunks belonging to this document.
+            allowed = {
+                r[0] for r in conn.execute(
+                    "SELECT id FROM doc_chunks WHERE doc_id = ?",
+                    (doc_id_filter,),
+                )
+            }
+            kw_scores = {k: v for k, v in kw_scores.items() if k in allowed}
+            sem_scores = {k: v for k, v in sem_scores.items() if k in allowed}
+
+        scored = []
+        if mode == 'keyword':
+            for cid, fts in kw_scores.items():
+                if fts > 0.01:
+                    scored.append((cid, fts, fts, 0.0))
+        elif mode == 'semantic':
+            for cid, sem in sem_scores.items():
+                if sem >= 0.30:
+                    scored.append((cid, sem, 0.0, sem))
+        else:
+            sem_floor = 0.30
+            all_ids = set(kw_scores) | {
+                cid for cid, s in sem_scores.items() if s >= sem_floor
+            }
+            for cid in all_ids:
+                fts = kw_scores.get(cid, 0.0)
+                sem = sem_scores.get(cid, 0.0)
+                if fts > 0 and sem >= sem_floor:
+                    final = min(max(fts, sem) + 0.1 * min(fts, sem), 1.0)
+                else:
+                    final = max(fts, sem)
+                if final > 0.01:
+                    scored.append((cid, final, fts, sem))
+
+        scored.sort(key=lambda x: x[1], reverse=True)
+        total_results = len(scored)
+        page = scored[offset:offset + limit]
+
+        results = []
+        if page:
+            id_order = [cid for cid, *_ in page]
+            placeholders = ','.join('?' for _ in id_order)
+            meta = {}
+            for r in conn.execute(f'''
+                SELECT c.id, c.doc_id, c.chunk_index, c.page, c.page_end, c.text,
+                       d.name, d.title, d.path,
+                       GROUP_CONCAT(dt.tag, ',') as tags
+                FROM doc_chunks c
+                JOIN documents d ON d.id = c.doc_id
+                LEFT JOIN doc_tags dt ON dt.doc_id = d.id
+                WHERE c.id IN ({placeholders})
+                GROUP BY c.id
+            ''', id_order):
+                meta[r[0]] = r
+
+            for cid, final, fts, sem in page:
+                row = meta.get(cid)
+                if not row:
+                    continue
+                (_cid, doc_id, chunk_index, page_n, page_end, text,
+                 name, title, path, tags_str) = row
+                # Keyword hits: window around match; semantic-only: lead text.
+                if fts > 0:
+                    snippet = _snippet_around_query(text or "", q)
+                else:
+                    snippet = _snippet_around_query(text or "", "")
+                results.append({
+                    "chunk_id": _cid,
+                    "doc_id": doc_id,
+                    "page": page_n,
+                    "page_end": page_end if page_end is not None else page_n,
+                    "chunk_index": chunk_index,
+                    "snippet": snippet,
+                    "score": round(final, 3),
+                    "fts_score": round(fts, 3),
+                    "sem_score": round(sem, 3),
+                    "title": title or name,
+                    "name": name,
+                    "path": path,
+                    "tags": [t.strip() for t in (tags_str or '').split(',')
+                             if t.strip()],
+                })
+
+        conn.close()
+
+        has_more = (offset + limit) < total_results
+        self.json_response({
+            "chunks": results,
+            "query": q,
+            "mode": mode,
+            "count": len(results),
+            "total": total_results,
+            "offset": offset,
+            "has_more": has_more,
         })
 
     def _desktop_env(self):
@@ -1826,6 +2117,7 @@ def main():   # pylint: disable=too-many-statements
     print(f"  GET  http://localhost:{port}/api/stats      - Statistics")
     print(f"  GET  http://localhost:{port}/api/tags       - Tags")
     print(f"  GET  http://localhost:{port}/api/search?q=QUERY&mode=both|keyword|semantic")
+    print(f"  GET  http://localhost:{port}/api/chunk-search?q=QUERY&mode=both|keyword|semantic")
     print(f"  GET  http://localhost:{port}/api/config     - Configuration")
     print()
     print("Press Ctrl+C to stop")

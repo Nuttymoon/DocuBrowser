@@ -1391,7 +1391,8 @@ def _run_embed(db_path: str, embed_workers: int = 6):
         print(f"ERROR: embed_docs.py not found: {embedder}")
         sys.exit(1)
 
-    print(f"Generating embeddings with {embed_workers} parallel workers...")
+    print(f"Generating document + chunk embeddings with {embed_workers} "
+          f"parallel workers...")
     print()
     result = subprocess.run(
         [sys.executable, str(embedder), db_path, "--workers", str(embed_workers)]

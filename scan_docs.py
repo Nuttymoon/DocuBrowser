@@ -50,6 +50,7 @@ except ImportError:
 
 from docubrowse_db import get_db, delete_documents
 from platform_paths import scan_log_paths
+from chunk_splitter import split_pages_into_chunks
 
 # Per-format extractors — hoisted so ProcessPool workers pay the import cost
 # once at process start rather than once per file dispatched.
@@ -678,6 +679,7 @@ def _extract_file(args: tuple) -> dict:
             "description":    result.get("description", ""),
             "snippet":         result.get("snippet", ""),
             "text":            result.get("text", ""),
+            "pages":           result.get("pages") or [],
             "modified_at":     modified_at,
             "tags":            sorted(tags),
             "_needs_vsd2xml":  result.get("_needs_vsd2xml", False),
@@ -815,10 +817,51 @@ def _write_result(conn, result: dict, _doc_dir: Path):
                 result.get("snippet", ""),
             ),
         )
+
+        # Passage chunks (PDF pages → page-first hybrid). Non-PDF extractors
+        # leave pages empty so we clear any stale chunks from a prior type.
+        _replace_chunks(conn, doc_id, result.get("pages") or [])
         return doc_id
     except sqlite3.Error as exc:
         print(f"  DB ERROR for {result['name']}: {exc}", file=sys.stderr)
         return None
+
+
+def _replace_chunks(conn, doc_id: int, pages: list) -> int:
+    """Delete existing chunks for *doc_id* and insert fresh page-first chunks.
+
+    Returns the number of chunks written. chunk_fts is contentless — old
+    rowids become orphans pruned at search time (same pattern as doc_fts).
+    """
+    conn.execute("DELETE FROM doc_chunks WHERE doc_id = ?", (doc_id,))
+    chunks = split_pages_into_chunks(pages)
+    now = datetime.now().isoformat()
+    written = 0
+    for ch in chunks:
+        cur = conn.execute(
+            """INSERT INTO doc_chunks
+               (doc_id, chunk_index, page, page_end, char_start, char_end,
+                text, token_hint, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                doc_id,
+                ch["chunk_index"],
+                ch.get("page"),
+                ch.get("page_end"),
+                ch.get("char_start"),
+                ch.get("char_end"),
+                ch["text"],
+                ch.get("token_hint"),
+                now,
+            ),
+        )
+        chunk_id = cur.lastrowid
+        conn.execute(
+            "INSERT OR REPLACE INTO chunk_fts (rowid, text) VALUES (?, ?)",
+            (chunk_id, ch["text"]),
+        )
+        written += 1
+    return written
 
 
 # ── Main scan function ────────────────────────────────────────────────────────

@@ -154,14 +154,16 @@ def vector_to_blob(vector: list) -> bytes:
 # ── Main entry point ──────────────────────────────────────────────────────────
 
 # pylint: disable-next=too-many-locals,too-many-statements
-def embed_docs(db_path: str, limit: int = None, workers: int = DEFAULT_WORKERS):
+def embed_docs(db_path: str, limit: int = None, workers: int = DEFAULT_WORKERS,
+               include_chunks: bool = True):
     """
     Embed all documents that lack embeddings (or have stale ones).
 
     Args:
-        db_path:  Path to SQLite database
-        limit:    Max documents to embed this run (None = all)
-        workers:  Concurrent Ollama requests
+        db_path:         Path to SQLite database
+        limit:           Max documents to embed this run (None = all)
+        workers:         Concurrent Ollama requests
+        include_chunks:  Also embed pending passage chunks after documents
     """
     db_path = Path(db_path)
     if not db_path.exists():
@@ -194,22 +196,100 @@ def embed_docs(db_path: str, limit: int = None, workers: int = DEFAULT_WORKERS):
 
     if total == 0:
         print("All documents are already embedded — nothing to do.")
+    else:
+        # Build work items: (doc_id, name, text_blob)
+        work_items = []
+        for doc_id, name, title, description, snippet in rows:
+            text_blob = " ".join(
+                p for p in [title or name, description or "", snippet or ""] if p
+            ).strip()
+            work_items.append((doc_id, name, text_blob))
+
+        print(f"Embedding {total} documents with {workers} parallel workers")
+        print(f"  Model:    {EMBEDDING_MODEL}  @  {OLLAMA_HOST}")
+        print(f"  Database: {db_path}")
+        print()
+
+        _run_embed_pool(
+            conn, work_items, workers,
+            write_sql="""INSERT OR REPLACE INTO doc_embeddings
+                         (doc_id, embedding, model, updated_at)
+                         VALUES (?, ?, ?, ?)""",
+            label="doc",
+        )
+
+    conn.close()
+
+    if include_chunks:
+        embed_chunks(str(db_path), limit=limit, workers=workers)
+
+
+# pylint: disable-next=too-many-locals,too-many-statements
+def embed_chunks(db_path: str, limit: int = None, workers: int = DEFAULT_WORKERS):
+    """Embed passage chunks that lack embeddings (or have stale ones)."""
+    db_path = Path(db_path)
+    if not db_path.exists():
+        print(f"ERROR: Database not found: {db_path}")
+        sys.exit(1)
+
+    conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+
+    # Ensure chunk tables exist (older DBs predate chunk indexing).
+    try:
+        from docubrowse_db import init_db  # pylint: disable=import-outside-toplevel
+        init_db(conn)
+    except ImportError:
+        pass
+
+    query = """
+        SELECT c.id, d.name, c.page, c.text
+        FROM doc_chunks c
+        JOIN documents d ON d.id = c.doc_id
+        LEFT JOIN chunk_embeddings ce ON ce.chunk_id = c.id
+        WHERE ce.chunk_id IS NULL
+           OR ce.updated_at IS NULL
+           OR ce.updated_at < c.updated_at
+           OR ce.model IS NULL
+           OR ce.model != ?
+        ORDER BY c.id
+    """
+    if limit:
+        query += f" LIMIT {int(limit)}"
+
+    rows = conn.execute(query, (EMBEDDING_MODEL,)).fetchall()
+    total = len(rows)
+
+    if total == 0:
+        print("All chunks are already embedded — nothing to do.")
         conn.close()
         return
 
-    # Build work items: (doc_id, name, text_blob)
     work_items = []
-    for doc_id, name, title, description, snippet in rows:
-        text_blob = " ".join(
-            p for p in [title or name, description or "", snippet or ""] if p
-        ).strip()
-        work_items.append((doc_id, name, text_blob))
+    for chunk_id, name, page, text in rows:
+        label = f"{name}:p{page}" if page else name
+        work_items.append((chunk_id, label, (text or "").strip()))
 
-    print(f"Embedding {total} documents with {workers} parallel workers")
+    print(f"Embedding {total} chunks with {workers} parallel workers")
     print(f"  Model:    {EMBEDDING_MODEL}  @  {OLLAMA_HOST}")
     print(f"  Database: {db_path}")
     print()
 
+    _run_embed_pool(
+        conn, work_items, workers,
+        write_sql="""INSERT OR REPLACE INTO chunk_embeddings
+                     (chunk_id, embedding, model, updated_at)
+                     VALUES (?, ?, ?, ?)""",
+        label="chunk",
+    )
+    conn.close()
+
+
+# pylint: disable-next=too-many-locals,too-many-statements
+def _run_embed_pool(conn, work_items, workers, write_sql: str, label: str):
+    """Shared ThreadPool embed loop for documents or chunks."""
+    total = len(work_items)
     start_time  = time.time()
     last_commit = time.time()
     embedded    = 0
@@ -217,28 +297,20 @@ def embed_docs(db_path: str, limit: int = None, workers: int = DEFAULT_WORKERS):
     completed   = 0
     write_lock  = threading.Lock()
 
-    def _write(doc_id, embedding, _completed_idx):
-        """Serialise DB write; called from main thread via lock."""
+    def _write(row_id, embedding, _completed_idx):
         nonlocal last_commit
         blob = vector_to_blob(embedding)
         conn.execute(
-            """INSERT OR REPLACE INTO doc_embeddings
-               (doc_id, embedding, model, updated_at)
-               VALUES (?, ?, ?, ?)""",
-            (doc_id, blob, EMBEDDING_MODEL, datetime.now().isoformat()),
+            write_sql,
+            (row_id, blob, EMBEDDING_MODEL, datetime.now().isoformat()),
         )
-        # Commit on a ~2s time budget rather than every BATCH_SIZE docs, so the
-        # single WAL writer slot isn't held long enough to block the server's
-        # synopsis/delete writes.
         if (time.time() - last_commit) >= 2.0:
             conn.commit()
             last_commit = time.time()
 
-    # Sliding-window: keep workers*3 requests in-flight (HTTP I/O, low memory
-    # per item) with memory checks between fills.
     max_in_flight = workers * 3
     work_iter     = iter(work_items)
-    in_flight     = {}   # future -> name
+    in_flight     = {}
     width         = len(str(total))
 
     def _fill_queue(executor):
@@ -249,13 +321,13 @@ def embed_docs(db_path: str, limit: int = None, workers: int = DEFAULT_WORKERS):
 
     def _handle_result(future):
         nonlocal completed, embedded, failed
-        doc_id, name, embedding = future.result()
+        row_id, name, embedding = future.result()
         with write_lock:
             completed += 1
             idx = completed
         if embedding:
             with write_lock:
-                _write(doc_id, embedding, idx)
+                _write(row_id, embedding, idx)
             embedded += 1
             if _IS_TTY:
                 print(_progress_bar(idx, total, start_time, failed),
@@ -284,28 +356,25 @@ def embed_docs(db_path: str, limit: int = None, workers: int = DEFAULT_WORKERS):
 
             _fill_queue(executor)
 
-    # Clear progress bar line before summary
     if _IS_TTY:
         print()
 
-    # Final commit
     conn.commit()
-    conn.close()
 
     elapsed = time.time() - start_time
     avg_ms  = (elapsed / embedded * 1000) if embedded > 0 else 0
 
     print()
     print("=" * 60)
-    print("EMBEDDING SUMMARY")
+    print(f"EMBEDDING SUMMARY ({label})")
     print("=" * 60)
     print(f"  Workers:  {workers}")
     print(f"  Total:    {total}")
     print(f"  Embedded: {embedded}")
     print(f"  Failed:   {failed}")
-    print(f"  Time:     {elapsed:.1f}s  ({avg_ms:.0f} ms/doc avg)")
+    print(f"  Time:     {elapsed:.1f}s  ({avg_ms:.0f} ms/{label} avg)")
     if embedded > 0:
-        print(f"  Speed:    {embedded / elapsed:.1f} docs/sec")
+        print(f"  Speed:    {embedded / elapsed:.1f} {label}s/sec")
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -313,13 +382,17 @@ def embed_docs(db_path: str, limit: int = None, workers: int = DEFAULT_WORKERS):
 def build_parser():
     """Return the argparse parser for the ``embed_docs`` CLI."""
     p = argparse.ArgumentParser(
-        description="Generate Ollama embeddings for DocuBrowse documents",
+        description="Generate Ollama embeddings for DocuBrowse documents and chunks",
     )
     p.add_argument("db_path", help="Path to SQLite database (du-docs.db)")
     p.add_argument("--limit",   type=int, default=None,
-                   help="Maximum documents to embed this run")
+                   help="Maximum documents/chunks to embed this run")
     p.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
                    help=f"Parallel Ollama requests (default: {DEFAULT_WORKERS})")
+    p.add_argument("--docs-only", action="store_true",
+                   help="Embed documents only (skip chunks)")
+    p.add_argument("--chunks-only", action="store_true",
+                   help="Embed chunks only (skip documents)")
     return p
 
 
@@ -329,4 +402,10 @@ if __name__ == "__main__":
     print(f"Model:        {EMBEDDING_MODEL}")
     print(f"Workers:      {_cli_args.workers}")
     print()
-    embed_docs(_cli_args.db_path, limit=_cli_args.limit, workers=_cli_args.workers)
+    if _cli_args.chunks_only:
+        embed_chunks(_cli_args.db_path, limit=_cli_args.limit,
+                     workers=_cli_args.workers)
+    else:
+        embed_docs(_cli_args.db_path, limit=_cli_args.limit,
+                   workers=_cli_args.workers,
+                   include_chunks=not _cli_args.docs_only)

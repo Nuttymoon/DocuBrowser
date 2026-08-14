@@ -99,8 +99,9 @@ def extract_pdf(pdf_path: str) -> Dict:
         Dictionary with keys:
         - title: str (from PDF metadata or filename)
         - author: str or None
-        - text: str (extracted text, max 5000 chars)
+        - text: str (extracted text, max 5000 chars — doc-level embed/synopsis)
         - snippet: str (first 500 chars)
+        - pages: list of {"page": int, "text": str} (up to MAX_PAGES; for chunks)
         - page_count: int
         - success: bool
         - error: str or None (if success=False)
@@ -113,6 +114,7 @@ def extract_pdf(pdf_path: str) -> Dict:
             'author': None,
             'text': '',
             'snippet': '',
+            'pages': [],
             'page_count': 0,
             'success': False,
             'error': f'File not found: {pdf_path}'
@@ -124,6 +126,7 @@ def extract_pdf(pdf_path: str) -> Dict:
         'subject':    None,
         'text':       '',
         'snippet':    '',
+        'pages':      [],
         'page_count': 0,
         'doc_type':   'pdf',
         'success':    False,
@@ -188,32 +191,18 @@ def _extract_pdfplumber(pdf_path: Path, result: Dict) -> Dict:
             # on files like Security_of_Cloud-based_systems.pdf (439x669 pts,
             # not a spread-layout by dimension but still causes pdfplumber to
             # spin).
-            text_parts = []
-            for page in pdf.pages[:MAX_PAGES]:
-                try:
-                    text = page.extract_text() or ''
-                    if text:
-                        text_parts.append(text)
-                except (ValueError, KeyError, IndexError, TypeError):
-                    pass
+            pages = _pdfplumber_pages(pdf.pages[:MAX_PAGES], layout=True)
+            if not any(p["text"] for p in pages):
+                pages = _pdfplumber_pages(pdf.pages[:MAX_PAGES], layout=False)
 
-            if not text_parts:
-                # Retry with layout=False before giving up
-                for page in pdf.pages[:MAX_PAGES]:
-                    try:
-                        text = page.extract_text(layout=False) or ''
-                        if text:
-                            text_parts.append(text)
-                    except (ValueError, KeyError, IndexError, TypeError):
-                        pass
-
-            full_text = '\n'.join(text_parts)
+            result['pages'] = pages
+            full_text = '\n'.join(p['text'] for p in pages if p['text'])
             # Limit to 5000 chars to keep embeddings manageable
             result['text'] = full_text[:5000]
             result['snippet'] = full_text[:500]
             result['success'] = bool(result['text'])
             if not result['success']:
-                pages = result['page_count']
+                pages_n = result['page_count']
                 # Distinguish scanned (image pages) from truly broken/empty
                 try:
                     has_images = bool(pdf.pages[0].images) if pdf.pages else False
@@ -224,9 +213,10 @@ def _extract_pdfplumber(pdf_path: Path, result: Dict) -> Dict:
                     result['doc_type'] = 'scanned'
                     result['text']     = '[scanned PDF — OCR required]'
                     result['snippet']  = '[scanned PDF — OCR required]'
+                    result['pages']    = []
                 else:
                     result['error'] = (
-                        f"no text extracted from {pages} page(s) "
+                        f"no text extracted from {pages_n} page(s) "
                         f"— likely DRM-protected or empty PDF"
                     )
 
@@ -234,6 +224,21 @@ def _extract_pdfplumber(pdf_path: Path, result: Dict) -> Dict:
     except (OSError, ValueError, KeyError, RuntimeError) as e:
         result['error'] = f'pdfplumber error: {str(e)}'
         return result
+
+
+def _pdfplumber_pages(pages, layout: bool = True) -> list:
+    """Extract per-page text dicts from a pdfplumber page sequence."""
+    out = []
+    for i, page in enumerate(pages, start=1):
+        try:
+            if layout:
+                text = page.extract_text() or ''
+            else:
+                text = page.extract_text(layout=False) or ''
+        except (ValueError, KeyError, IndexError, TypeError):
+            text = ''
+        out.append({"page": i, "text": text})
+    return out
 
 
 def _extract_pypdf(pdf_path: Path, result: Dict) -> Dict:
@@ -251,24 +256,24 @@ def _extract_pypdf(pdf_path: Path, result: Dict) -> Dict:
                 result['author']  = reader.metadata.get('/Author')  or None
                 result['subject'] = reader.metadata.get('/Subject') or None
 
-            # Extract text — capped at MAX_PAGES
-            text_parts = []
-            for page in reader.pages[:MAX_PAGES]:
+            # Extract text — capped at MAX_PAGES; keep page boundaries.
+            pages = []
+            for i, page in enumerate(reader.pages[:MAX_PAGES], start=1):
                 try:
                     text = page.extract_text() or ''
-                    if text:
-                        text_parts.append(text)
                 except (ValueError, KeyError, IndexError, TypeError):
-                    pass
+                    text = ''
+                pages.append({"page": i, "text": text})
 
-            full_text = '\n'.join(text_parts)
+            result['pages'] = pages
+            full_text = '\n'.join(p['text'] for p in pages if p['text'])
             result['text'] = full_text[:5000]
             result['snippet'] = full_text[:500]
             result['success'] = bool(result['text'])
             if not result['success']:
-                pages = result['page_count']
+                pages_n = result['page_count']
                 result['error'] = (
-                    f"no text extracted from {pages} page(s) "
+                    f"no text extracted from {pages_n} page(s) "
                     f"— likely scanned/image-only or DRM-protected PDF"
                 )
 
