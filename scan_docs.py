@@ -121,12 +121,35 @@ _MARKUP_TEXT_EXTENSIONS = frozenset({
 # them alongside .drawio / .vsdx.
 _MARKUP_DIAGRAM_EXTENSIONS = frozenset({".svg", ".vdx"})
 
+# Scanned as text/config, but not tagged "code" (avoids tagging every
+# manifest.json / compose YAML as a programming artifact).
+_CONFIG_EXTENSIONS = frozenset({".json", ".yml", ".yaml", ".toml"})
+
 _CODE_EXTENSIONS = frozenset({
     ".json", ".yml", ".yaml", ".py", ".sh", ".js", ".css",
     ".rs", ".c", ".h", ".cpp", ".hpp", ".cc",
     ".go", ".java", ".ts", ".tsx", ".jsx",
     ".rb", ".php", ".toml",
 })
+
+_CODE_TAG_EXTENSIONS = _CODE_EXTENSIONS - _CONFIG_EXTENSIONS
+
+# Folder-name tags to skip: calendar layout dirs and publication slugs
+# (e.g. docs/2024/11/voyager-bas-carbone/…).
+_YEAR_FOLDER_RE = re.compile(r"^\d{4}$")
+_MONTH_FOLDER_RE = re.compile(r"^(0?[1-9]|1[0-2])$")
+
+
+def _is_folder_tag_noise(name: str) -> bool:
+    """True if a parent directory name should not become an auto-tag."""
+    if len(name) <= 2:
+        return True
+    if _YEAR_FOLDER_RE.match(name) or _MONTH_FOLDER_RE.match(name):
+        return True
+    # Hyphenated publication slugs / multi-word folder names
+    if "-" in name:
+        return True
+    return False
 
 # Physical-core-aware default — hyperthreads don't help pdfplumber
 try:
@@ -600,11 +623,10 @@ def _extract_file(args: tuple) -> dict:
         size_bytes  = stat.st_size
         modified_at = datetime.fromtimestamp(stat.st_mtime).isoformat()
 
-        # Auto-generate tags
+        # Auto-generate tags. File extension is stored on the document row
+        # (file_ext / doc_type); do not also emit it as a tag — that floods
+        # the tag cloud with "pdf" / "json" on homogeneous corpora.
         tags = set()
-        tag_ext = detected_ext if detected_ext else ext.lstrip(".")
-        if tag_ext:
-            tags.add(tag_ext)                                 # extension
         for parent in file_path.parents:                     # folder names
             # Stop at doc_dir; also stop if the file isn't under doc_dir at all
             # (mismatched --doc-dir) so we don't tag with filesystem-root dir
@@ -612,10 +634,10 @@ def _extract_file(args: tuple) -> dict:
             if parent == doc_dir or not parent.is_relative_to(doc_dir):
                 break
             name = parent.name.lower()
-            if len(name) > 2:
+            if not _is_folder_tag_noise(name):
                 tags.add(name)
 
-        if effective_ext in _CODE_EXTENSIONS:
+        if effective_ext in _CODE_TAG_EXTENSIONS:
             tags.add("code")
 
         if effective_ext in (".pdf", ".docx", ".pptx", ".xlsx",

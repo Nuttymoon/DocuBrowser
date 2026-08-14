@@ -292,20 +292,22 @@ def generate_keywords(text: str, title: str = '', max_keywords: int = 10) -> lis
     """
     keywords = set()
     blacklist = _frequent_words_blacklist()
+    # Strip common punctuation and PDF/template residue (e.g. "max.)").
+    _punct = '.,;:()[]{}<>"\'`«»“”‘’'
 
     # Extract title words
     if title:
         for word in title.lower().split():
-            clean = word.strip('.,;:')
-            if len(clean) > 3 and clean not in blacklist:
+            clean = word.strip(_punct)
+            if len(clean) > 3 and clean.isalpha() and clean not in blacklist:
                 keywords.add(clean)
 
-    # Extract common noun-like words (simple heuristic: all-caps words, frequent words)
+    # Extract common noun-like words (simple heuristic: frequent alphabetic tokens)
     if text:
         words = text.lower().split()
         word_freq = {}
         for word in words:
-            clean = word.strip('.,;:()[]{}')
+            clean = word.strip(_punct)
             if 3 <= len(clean) <= 20 and clean.isalpha():
                 word_freq[clean] = word_freq.get(clean, 0) + 1
 
